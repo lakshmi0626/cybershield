@@ -1,0 +1,101 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cybershield-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-cybershield}
+      POSTGRES_USER: ${DB_USER:-cybershield_user}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-cybershield_local_dev_pw}
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-cybershield_user} -d ${DB_NAME:-cybershield}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cybershield-net
+
+  ai-service:
+    build:
+      context: ./ai-service
+      dockerfile: Dockerfile
+    container_name: cybershield-ai-service
+    restart: unless-stopped
+    environment:
+      AI_MODEL_CONTAMINATION: ${AI_MODEL_CONTAMINATION:-0.12}
+      PORT: 8000
+    ports:
+      - "${AI_SERVICE_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cybershield-net
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: cybershield-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    environment:
+      NODE_ENV: ${NODE_ENV:-production}
+      PORT: 5000
+      DB_DIALECT: postgres
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_NAME: ${DB_NAME:-cybershield}
+      DB_USER: ${DB_USER:-cybershield_user}
+      DB_PASSWORD: ${DB_PASSWORD:-cybershield_local_dev_pw}
+      JWT_SECRET: ${JWT_SECRET:-replace_with_a_strong_random_secret_in_production}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-8h}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      AI_SERVICE_URL: http://ai-service:8000
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
+    ports:
+      - "${PORT:-5000}:5000"
+    command: sh -c "npx sequelize-cli db:migrate && (if [ \"$SEED_DEMO_DATA\" = \"true\" ]; then npx sequelize-cli db:seed:all || true; fi) && node src/server.js"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:5000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - cybershield-net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5000/api}
+        VITE_SOCKET_URL: ${VITE_SOCKET_URL:-http://localhost:5000}
+    container_name: cybershield-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    ports:
+      - "5173:80"
+    networks:
+      - cybershield-net
+
+volumes:
+  postgres_data:
+
+networks:
+  cybershield-net:
+    driver: bridge
